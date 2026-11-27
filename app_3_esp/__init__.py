@@ -551,11 +551,13 @@ class Page2_1(Page):
     @staticmethod
     def before_next_page(player, timeout_happened):
         participant = player.participant
-        if participant.military_binary==1 & player.conscription_binary==1 :
+        if participant.military_binary == 1 and player.conscription_binary == 1:
             participant.etv = 1
             participant.sample = 1
         else:
+            # served voluntarily (0) or "No responde" (999): outside the population
             participant.etv = 0
+            participant.sample = 2
         assign_treatments(player, C.DATA_TREATMENT_LOC)
         print(participant.group)
         print(participant.etv)

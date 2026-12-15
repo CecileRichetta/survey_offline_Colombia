@@ -391,20 +391,57 @@ def export_interviews_per_group(player):
         print(f"Error in export_interviews_per_group: {e}")
         raise e
 
+TRACKING_FIELDS = [
+    'participant_label', 'date_interview', 'wave',
+    'city', 'sector', 'survey_origin',
+    'supervisor_id', 'enumerator_id',
+    'sample', 'military_binary', 'contact_source', 'completed'
+]
+
+
+def _write_tracking(rows=None, append_row=None):
+    """Rewrite interviews.csv with `rows`, or append `append_row` (copy, then move)."""
+    data_folder = Path("data_internal/tracking")
+    csv_file_path = data_folder / "interviews.csv"
+    temp_file = csv_file_path.with_suffix('.tmp')
+    data_folder.mkdir(parents=True, exist_ok=True)
+    try:
+        if rows is not None:
+            with open(temp_file, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=TRACKING_FIELDS, extrasaction='ignore')
+                writer.writeheader()
+                writer.writerows(rows)
+        elif csv_file_path.exists():
+            shutil.copy2(csv_file_path, temp_file)
+            with open(temp_file, 'a', newline='', encoding='utf-8') as f:
+                csv.DictWriter(f, fieldnames=TRACKING_FIELDS).writerow(append_row)
+        else:
+            with open(temp_file, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=TRACKING_FIELDS)
+                writer.writeheader()
+                writer.writerow(append_row)
+        shutil.move(str(temp_file), str(csv_file_path))
+    except Exception as e:
+        if temp_file.exists():
+            os.remove(temp_file)
+        raise e
+
+
 @simple_safe_operation
 def export_tracking(player):
     """
     One row per interview for the monitoring dashboard (app_13).
     NO personal data: only the pseudonymous participant code (used to match
     wave 1 and wave 2), place, team and design variables.
+
+    Called on Page1_1 (the payment page, same moment as payoffs.csv and
+    interviews_per_group.csv), so the interview counts even if the last page
+    (Page3) is never submitted. Page3 then only adds contact_source
+    (update_tracking_contact_source). Dropouts don't see Page1_1: their row
+    is written on Page3, as before.
     """
     participant = player.participant
     pv = participant.vars
-    data_folder = Path("data_internal/tracking")
-    csv_file_path = data_folder / "interviews.csv"
-    temp_file = csv_file_path.with_suffix('.tmp')
-    data_folder.mkdir(parents=True, exist_ok=True)
-
     config_name = player.session.config['name']
     if config_name.endswith('_w1'):
         wave = 1
@@ -412,16 +449,10 @@ def export_tracking(player):
         wave = 2
     else:
         wave = ''
-
-    fieldnames = [
-        'participant_label', 'date_interview', 'wave',
-        'city', 'sector', 'survey_origin',
-        'supervisor_id', 'enumerator_id',
-        'sample', 'military_binary', 'contact_source', 'completed'
-    ]
+    date = datetime.now(C.TZ_COLOMBIA).strftime("%Y-%m-%d %H:%M")
     new_row = {
         'participant_label': participant.label or '',
-        'date_interview': datetime.now(C.TZ_COLOMBIA).strftime("%Y-%m-%d %H:%M"),
+        'date_interview': date,
         'wave': wave,
         'city': pv.get('city', ''),
         'sector': pv.get('sector', ''),
@@ -433,21 +464,27 @@ def export_tracking(player):
         'contact_source': player.field_maybe_none('contact_source') or '',
         'completed': 0 if pv.get('dropout') else 1,
     }
-    try:
-        if csv_file_path.exists():
-            shutil.copy2(csv_file_path, temp_file)
-            with open(temp_file, 'a', newline='', encoding='utf-8') as f:
-                csv.DictWriter(f, fieldnames=fieldnames).writerow(new_row)
-        else:
-            with open(temp_file, 'w', newline='', encoding='utf-8') as f:
-                writer = csv.DictWriter(f, fieldnames=fieldnames)
-                writer.writeheader()
-                writer.writerow(new_row)
-        shutil.move(str(temp_file), str(csv_file_path))
-    except Exception as e:
-        if temp_file.exists():
-            os.remove(temp_file)
-        raise e
+    _write_tracking(append_row=new_row)
+    pv['tracking_date'] = date
+
+
+@simple_safe_operation
+def update_tracking_contact_source(player):
+    """Page3: add contact_source to the row written on Page1_1.
+    No such row (dropout, or Page1_1 submitted before this version): append one, as before."""
+    participant = player.participant
+    date = participant.vars.get('tracking_date')
+    csv_file_path = Path("data_internal/tracking/interviews.csv")
+    if date and csv_file_path.exists():
+        with open(csv_file_path, newline='', encoding='utf-8') as f:
+            rows = list(csv.DictReader(f))
+        label = participant.label or ''
+        for r in reversed(rows):
+            if r.get('participant_label') == label and r.get('date_interview') == date:
+                r['contact_source'] = player.field_maybe_none('contact_source') or ''
+                _write_tracking(rows=rows)
+                return
+    export_tracking(player)
 
 
 def format_cop(amount):
@@ -523,6 +560,7 @@ class Page1_1(Page):
         else:
             player.participant.payment_phone = "Anonymous"
         export_interviews_per_group(player)
+        export_tracking(player)   # here, not on Page3: the interview counts even if Page3 is never submitted
     @staticmethod
     def is_displayed(player):
         participant = player.participant
@@ -601,7 +639,7 @@ class Page3(Page):
 
     @staticmethod
     def before_next_page(player, timeout_happened):
-        export_tracking(player)
+        update_tracking_contact_source(player)
 
 page_sequence = [
     Page1_1,
